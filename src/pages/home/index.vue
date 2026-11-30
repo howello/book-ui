@@ -5,10 +5,18 @@
       <SortMenu :options="sortLabels" :index="sortIndex" align="left" @change="setSort" />
     </template>
     <template #action>
-      <button class="act-text icon-btn" aria-label="新建分类" @click="openCreate">
-        <AppIcon name="plus" :size="20" />
+      <button
+        class="act-text icon-btn search-toggle"
+        aria-label="搜索书架"
+        :aria-expanded="searchOpen"
+        :disabled="loading"
+        @click="searchOpen = !searchOpen"
+      >
+        <AppIcon name="search" :size="20" />
       </button>
     </template>
+
+    <NodeSearch v-model="searchOpen" />
 
     <view class="stats-line">
       <text class="tiny">{{ statsText }}</text>
@@ -22,7 +30,7 @@
         <text class="empty-text">还没有分类，先建一个吧</text>
       </view>
 
-      <view v-else class="shelf">
+      <view class="shelf">
         <template v-for="(row, rowIndex) in shelfRows" :key="rowIndex">
           <view class="shelf-row" :style="{ gridTemplateColumns: 'repeat(' + perRow + ', minmax(0, 1fr))' }">
             <button
@@ -83,13 +91,14 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import { onLoad, onShow } from '@dcloudio/uni-app'
+import { onHide, onLoad, onShow } from '@dcloudio/uni-app'
 import AppPage from '../../components/AppPage.vue'
 import AppToast from '../../components/AppToast.vue'
 import AppTabbar from '../../components/AppTabbar.vue'
 import AppIcon from '../../components/AppIcon.vue'
 import AppImage from '../../components/AppImage.vue'
 import AppSheet from '../../components/AppSheet.vue'
+import NodeSearch from '../../components/NodeSearch.vue'
 import SortMenu from '../../components/SortMenu.vue'
 import CoverFinder from '../../components/CoverFinder.vue'
 import { COVERS, COVER_KEYS, contentCover, coverImage, coverPalette, joinCoverRef } from '../../shared/covers'
@@ -107,6 +116,7 @@ import { useLongPress } from '../../shared/use-longpress'
 const store = useBookStore()
 const tree = ref<BookNode[]>([])
 const loading = ref(true)
+const searchOpen = ref(false)
 const error = ref('')
 const menuOpen = ref(false)
 const menuNode = ref<BookNode>()
@@ -302,9 +312,11 @@ onLoad(() => {
 onShow(() => {
   if (store.token.value) void load()
 })
+onHide(() => { searchOpen.value = false })
 </script>
 
 <style scoped>
+.search-toggle { z-index: 9; }
 .cat-image { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; }
 .cat-image :deep(img) { width: 100%; height: 100%; object-fit: cover; }
 .scroll {

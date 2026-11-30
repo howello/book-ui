@@ -400,16 +400,22 @@ export type OfflineNode = Pick<BookNode, 'id' | 'parentId' | 'nodeType'>
 
 /** 仅读取当前账号已经保存在本机的节点，合并分层快照、独立详情和旧版缓存。 */
 export async function readOfflineNodes(owner: string): Promise<OfflineNode[]> {
-  if (!owner) return []
+  const rows = await readOfflineNodeMap(owner)
+  return [...rows.values()].map(({ id, parentId, nodeType }) => ({ id, parentId, nodeType }))
+}
+
+/** 汇总当前账号的本地节点，供离线统计和名称搜索读取。 */
+async function readOfflineNodeMap(owner: string): Promise<Map<string, BookNode>> {
+  const nodes = new Map<string, BookNode>()
+  if (!owner) return nodes
   const [scopes, details] = await Promise.all([
     listCache<BookNode[]>(storagePrefix(owner) + 'scope:').catch(() => []),
     listCache<BookNode>(storagePrefix(owner) + 'node:').catch(() => []),
     restorePendingNotes(owner)
   ])
-  const nodes = new Map<string, OfflineNode>()
   const add = (node: BookNode) => {
     if (node.deletedAt) nodes.delete(node.id)
-    else nodes.set(node.id, { id: node.id, parentId: node.parentId, nodeType: node.nodeType })
+    else nodes.set(node.id, node)
   }
   const legacy = uni.getStorageSync(cacheKey('/book/nodes?tree=true&withContent=true', owner))
   if (Array.isArray(legacy)) (legacy as BookNode[]).forEach(add)
@@ -422,7 +428,76 @@ export async function readOfflineNodes(owner: string): Promise<OfflineNode[]> {
   }
   for (const [, rows] of scopes) rows.forEach(add)
   for (const [, node] of details) add(node)
-  return [...nodes.values()]
+  return nodes
+}
+
+export type NodeSearchResult = Pick<BookNode, 'id' | 'nodeType' | 'title'> & { path: string[] | null }
+
+/** 优先搜索本机节点，只有本机无匹配才查询远程书架。 */
+export async function searchNodes(keyword: string, isCurrent = () => true): Promise<NodeSearchResult[]> {
+  const owner = account.value
+  const query = keyword.trim().toLowerCase()
+  if (!owner || !query) return []
+
+  const local = await readOfflineNodeMap(owner)
+  if (owner !== account.value || !isCurrent()) return []
+  const pending = new Map(pendingNotes(owner).map(entry => [entry.node.id, entry]))
+  for (const [id, entry] of pending) {
+    if (entry.operation === 'delete') local.delete(id)
+    else if (local.has(id) || entry.node.version) local.set(id, entry.node)
+  }
+
+  function matchRank(node: BookNode) {
+    const title = node.title.toLowerCase()
+    if (title === query) return 0
+    if (title.startsWith(query)) return 1
+    return title.includes(query) ? 2 : 3
+  }
+
+  const matches = [...local.values()]
+    .map(node => ({ node, rank: matchRank(node) }))
+    .filter(({ rank }) => rank < 3)
+    .sort((a, b) => a.rank - b.rank || a.node.title.localeCompare(b.node.title) || a.node.id.localeCompare(b.node.id))
+    .slice(0, 20)
+
+  if (!matches.length) {
+    const remote = await request<NodeSearchResult[]>('/book/nodes/search?q=' + encodeURIComponent(keyword.trim()))
+    return remote.filter(node => !pending.has(node.id))
+  }
+
+  const ancestorRequests = new Map<string, Promise<string[] | null>>()
+  async function resolvePath(node: BookNode): Promise<string[] | null> {
+    const names: string[] = []
+    const seen = new Set<string>()
+    let id: string | null = node.id
+    while (id && !seen.has(id)) {
+      seen.add(id)
+      const parent: BookNode | undefined = local.get(id)
+      if (!parent) {
+        if (pending.get(id)?.operation === 'delete' || !isCurrent() || owner !== account.value) return null
+        let requestPath = ancestorRequests.get(id)
+        if (!requestPath) {
+          requestPath = fetchNodePath(id).then(
+            rows => rows.length ? rows.map(row => row.title) : null,
+            () => null
+          )
+          ancestorRequests.set(id, requestPath)
+        }
+        const ancestors = await requestPath
+        return ancestors ? [...ancestors, ...names.reverse()] : null
+      }
+      names.push(parent.title)
+      id = parent.parentId || null
+    }
+    return id ? null : names.reverse()
+  }
+
+  return Promise.all(matches.map(async ({ node }) => ({
+    id: node.id,
+    nodeType: node.nodeType,
+    title: node.title,
+    path: await resolvePath(node)
+  })))
 }
 
 /** 本机新增和修改计入数量，待删除的节点及其下级从统计中扣除。 */
