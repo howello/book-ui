@@ -5,9 +5,10 @@
       :key="item.key"
       class="tab"
       :class="{ on: item.key === current }"
+      :aria-current="item.key === current ? 'page' : undefined"
       @click="go(item.key)"
     >
-      <AppIcon :name="item.icon" :size="19" />
+      <view class="tab-badge"><AppIcon :name="item.icon" :size="20" /></view>
       <text>{{ item.label }}</text>
     </button>
   </view>

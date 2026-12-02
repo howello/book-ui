@@ -19,4 +19,5 @@ onShow(() => {
 
 <style lang="scss">
 @import './shared/styles/book.scss';
+@import './shared/styles/mobile-prototype.scss';
 </style>

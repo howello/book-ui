@@ -1,36 +1,17 @@
 <template>
-  <AppPage :loading="loading" skeleton="detail" title="感悟" :subtitle="book ? `《${book.title}》` : ''" back>
+  <AppPage :loading="loading" skeleton="detail" :title="note?.title || '感悟'" back>
     <template #action>
       <button class="act" aria-label="更多" @click="moreOpen = true">
         <AppIcon name="more" :size="20" />
       </button>
-    </template>
-    <template #path>
-      <text class="link" @click="goHome">书架</text>
-      <text class="sep">/</text>
-      <text class="link" @click="openCategory">{{ category?.title || '分类' }}</text>
-      <text class="sep">/</text>
-      <text class="link" @click="openBook">{{ book?.title || '书本' }}</text>
-      <text class="sep">/</text>
-      <text class="cur">感悟</text>
     </template>
 
     <scroll-view class="scroll" scroll-y>
       <view v-if="error" class="error-tip">{{ error }}</view>
 
       <view v-if="note" class="note-head">
-        <view class="meta">
-          <text class="date">{{ createdText }}</text>
-          <text>·</text>
-          <text>第 {{ index }} 条</text>
-          <view class="grow" />
-          <text v-if="content.attachments?.length">{{ content.attachments.length }} 个附件</text>
-        </view>
         <text class="note-title">{{ note.title }}</text>
-        <view v-if="content.chapter" class="chapter-chip">
-          <AppIcon name="book" :size="12" />
-          <text>{{ content.chapter }}</text>
-        </view>
+        <text class="mobile-muted">{{ [content.chapter, (content.tags || []).join('、')].filter(Boolean).join(' · ') }}</text>
       </view>
 
       <!-- 块级正文：独立卡片，与下方备注区视觉分离 -->
@@ -136,9 +117,10 @@
     <view class="composer">
       <input v-model="draftRemark" class="input" placeholder="写一条备注…" confirm-type="send" @confirm="submitRemark" />
       <button class="send" aria-label="发送" :disabled="posting" @click="submitRemark">
-        <AppIcon name="send" :size="16" />
+        发送
       </button>
     </view>
+    <AppTabbar current="shelf" />
     </template>
 </AppPage>
 </template>
@@ -148,6 +130,7 @@ import { computed, ref } from 'vue'
 import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import AppPage from '../../components/AppPage.vue'
 import AppToast from '../../components/AppToast.vue'
+import AppTabbar from '../../components/AppTabbar.vue'
 import AppIcon from '../../components/AppIcon.vue'
 import AppImage from '../../components/AppImage.vue'
 import SortMenu from '../../components/SortMenu.vue'
@@ -184,7 +167,6 @@ const note = computed(() => detail.value)
 const content = computed(() => parseContent(note.value))
 const blocks = computed(() => blocksOf(note.value))
 const book = computed(() => tree.value.find(node => node.id === note.value?.parentId))
-const category = computed(() => tree.value.find(node => node.id === book.value?.parentId))
 
 const remarks = computed(() => tree.value
   .filter(node => node.parentId === noteId.value && node.nodeType === 'remark')
@@ -260,15 +242,6 @@ function reply(remark: BookNode) {
 
 function openRemark(remark: BookNode) {
   uni.navigateTo({ url: `${ROUTES.remark}?id=${remark.id}` })
-}
-
-function openBook() {
-  if (book.value) uni.navigateTo({ url: `${ROUTES.book}?id=${book.value.id}` })
-}
-
-function openCategory() {
-  if (category.value) uni.navigateTo({ url: `${ROUTES.category}?id=${category.value.id}` })
-  else goHome()
 }
 
 /** 新增一条备注：作为当前感悟的直接子节点。 */
@@ -490,4 +463,11 @@ onUnload(() => player?.destroy())
   color: var(--red-700);
   font-size: 12px;
 }
+.note-head { padding: 18px 19px 6px; }
+.note-title { font: 600 32px/1.3 var(--serif); }
+.block-wrap { padding: 0 19px; }
+.block-card { padding: 0; background: transparent; border: 0; box-shadow: none; }
+.block-text { color: var(--ink-900); font-size: 15px; }
+.quote-block { border-left: 3px solid var(--mobile-accent); background: #a8906215; }
+.remark-item { padding: 12px; margin: 12px 0; border: 1px solid var(--line); border-radius: 12px; background: transparent; box-shadow: none; }
 </style>

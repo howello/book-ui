@@ -404,6 +404,11 @@ export async function readOfflineNodes(owner: string): Promise<OfflineNode[]> {
   return [...rows.values()].map(({ id, parentId, nodeType }) => ({ id, parentId, nodeType }))
 }
 
+/** 读取本机已有书目，用于首页离线回显及补齐列表摘要。 */
+export async function readCachedBooks(owner: string): Promise<BookNode[]> {
+  return [...(await readOfflineNodeMap(owner)).values()].filter(node => node.nodeType === 'book')
+}
+
 /** 汇总当前账号的本地节点，供离线统计和名称搜索读取。 */
 async function readOfflineNodeMap(owner: string): Promise<Map<string, BookNode>> {
   const nodes = new Map<string, BookNode>()

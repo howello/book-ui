@@ -1,5 +1,5 @@
 <template>
-  <AppPage :loading="loading" title="分类信息" :subtitle="category?.title || ''" back>
+  <AppPage sheet :loading="loading" title="分类信息" :subtitle="category?.title || ''" back>
     <template #action>
       <button class="act act-text" :disabled="saving" :aria-busy="saving" @click="submit">
         <text v-if="saving" class="btn-spinner" />

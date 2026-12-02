@@ -1,15 +1,10 @@
 <template>
-  <AppPage :loading="loading" :title="editing ? '编辑感悟' : '写感悟'" :subtitle="book ? `《${book.title}》` : ''" back :before-back="saveOnExit">
-    <template #action>
-      <button class="act act-text" :disabled="saving" :aria-busy="saving" @click="submit">
-        <text v-if="saving" class="btn-spinner" />
-        <text>{{ saving ? '保存中…' : '保存' }}</text>
-      </button>
-    </template>
-
+  <AppPage sheet :loading="loading" :title="editing ? '编辑感悟' : '写感悟'" :subtitle="book ? `《${book.title}》` : ''" back :before-back="beforeEditorBack">
     <scroll-view class="scroll" scroll-y>
       <view class="editor-top">
-        <input v-model="form.title" class="title-input" placeholder="给这条感悟起个标题" maxlength="200" />
+        <text class="mobile-field-label">感悟标题</text>
+        <input v-model="form.title" aria-label="感悟标题" class="title-input" placeholder="给这条感悟起个标题" maxlength="200"
+          @blur="form.title = blurValue($event, form.title)" />
         <view class="editor-meta">
           <button class="chip-btn" :class="{ set: !!form.chapter }" @click="editChapter">
             <AppIcon name="book" :size="12" />{{ form.chapter || '章节' }}
@@ -22,22 +17,25 @@
 
       <view class="editor-body">
         <view v-for="(block, index) in form.blocks" :key="block.id" class="ed-block">
-          <view class="drag"><AppIcon name="more" :size="12" /></view>
+          <text class="mobile-field-label">{{ { text: '文字', quote: '书中引用', image: '图片', audio: '语音' }[block.type] }}</text>
 
           <!-- 文字块 -->
           <textarea
             v-if="block.type === 'text'"
             v-model="block.text"
-            class="ed-textarea"
+            class="ed-textarea" aria-label="感悟正文"
             auto-height
             :placeholder="index === form.blocks.length - 1 ? '继续写…' : '新的一段…'"
+            @blur="block.text = blurValue($event, block.text)"
           />
 
           <!-- 引用块 -->
           <view v-else-if="block.type === 'quote'" class="quote-edit">
-            <textarea v-model="block.text" class="ed-textarea quote-textarea" auto-height placeholder="在此输入书中原文…" />
+            <textarea v-model="block.text" class="ed-textarea quote-textarea" auto-height placeholder="在此输入书中原文…"
+              @blur="block.text = blurValue($event, block.text)" />
             <view class="quote-foot">
-              <input v-model="block.page" class="page-input" type="number" placeholder="页码（可选）" />
+              <input v-model="block.page" class="page-input" type="number" placeholder="页码（可选）"
+                @blur="block.page = Number(blurValue($event, String(block.page ?? ''))) || undefined" />
               <button class="icon-btn" aria-label="删除引用" @click="removeBlock(index)">
                 <AppIcon name="close" :size="12" />
               </button>
@@ -58,7 +56,8 @@
             <!-- 说明独立在图片下方，避免被圆角容器裁掉 -->
             <view class="cap-row">
               <AppIcon name="text" :size="12" />
-              <input v-model="block.caption" class="cap-input" placeholder="写一句图片说明（可选）" />
+              <input v-model="block.caption" class="cap-input" placeholder="写一句图片说明（可选）"
+                @blur="block.caption = blurValue($event, block.caption)" />
             </view>
           </view>
 
@@ -95,10 +94,38 @@
         <button class="tool" @click="insert('quote')"><AppIcon name="quote" :size="14" />书中引用</button>
       </view>
 
-      <text class="tiny editor-hint">
-        退出时自动保存。离线修改会在联网后自动上传。
-      </text>
+      <button class="mobile-cta mobile-wide" :disabled="saving" :aria-busy="saving" @click="submit">{{ saving ? '保存中…' : '保存感悟' }}</button>
     </scroll-view>
+    <AppSheet :model-value="metadataSheet !== ''" :title="metadataTitle" @update:model-value="closeMetadataSheet">
+      <view v-if="metadataSheet === 'choices'" class="metadata-panel">
+        <scroll-view v-if="chapterChoices.length" class="metadata-chapters" scroll-y>
+          <button v-for="chapter in chapterChoices" :key="chapter" class="metadata-option"
+            :aria-pressed="chapter === form.chapter" @click="selectChapter(chapter)">
+            <AppIcon name="book" :size="16" />
+            <text>{{ chapter }}</text>
+            <AppIcon v-if="chapter === form.chapter" name="check" :size="16" />
+          </button>
+        </scroll-view>
+        <text v-else class="metadata-empty">{{ chaptersLoading ? '正在加载章节…' : '这本书还没有记录过章节' }}</text>
+        <button class="mobile-cta mobile-wide" @click="editChapter">自定义章节</button>
+      </view>
+      <view v-else class="metadata-panel">
+        <text class="mobile-field-label">{{ metadataSheet === 'tag' ? '标签名称' : '章节名称' }}</text>
+        <input v-model="metadataInput" class="input metadata-input"
+          :aria-label="metadataSheet === 'tag' ? '标签名称' : '章节名称'"
+          :placeholder="metadataSheet === 'tag' ? '如：小说、生命' : '如：第一章'"
+          maxlength="100" confirm-type="done"
+          @blur="metadataInput = blurValue($event, metadataInput)" @confirm="confirmMetadataInput" />
+        <view v-if="metadataSheet === 'tag' && form.tags.length" class="metadata-tags">
+          <button v-for="(tag, index) in form.tags" :key="tag" class="chip-btn set"
+            :aria-label="'移除标签 ' + tag" @click="form.tags.splice(index, 1)">{{ tag }} ×</button>
+        </view>
+        <view class="metadata-actions">
+          <button class="mobile-quiet" @click="closeMetadataSheet">取消</button>
+          <button class="mobile-cta" @click="applyMetadata">{{ metadataSheet === 'tag' ? '添加标签' : '确认章节' }}</button>
+        </view>
+      </view>
+    </AppSheet>
     <AppToast />
 </AppPage>
 </template>
@@ -107,17 +134,19 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { onBackPress, onHide, onLoad, onUnload } from '@dcloudio/uni-app'
 import AppPage from '../../components/AppPage.vue'
+import AppSheet from '../../components/AppSheet.vue'
 import AppToast from '../../components/AppToast.vue'
 import AppIcon from '../../components/AppIcon.vue'
 import AppImage from '../../components/AppImage.vue'
 import { bookStoragePrefix } from '../../api-env'
 import { ROUTES } from '../../shared/navigation'
-import { fetchNode, fetchNodePath, useBookStore } from '../../shared/store'
+import { fetchNode, fetchNodePath, fetchNodes, useBookStore } from '../../shared/store'
 import type { BookNode, NoteBlock } from '../../shared/types'
 import { blocksOf, parseContent, stringifyContent } from '../../shared/types'
 import { newId, pageOption, requireLogin } from '../../shared/use-book'
 import { formatDuration, keepNoteMedia, newLocalKey, saveLocalBlob, useNoteMedia } from '../../shared/media'
 import { toast } from '../../shared/toast'
+import { rememberWrittenBook } from '../../shared/reading-shelf'
 import { queueNote } from '../../shared/note-sync'
 import { pendingNote } from '../../shared/pending-notes'
 
@@ -140,7 +169,10 @@ let baseNode: BookNode | undefined
 let account = ''
 let revision: string | undefined
 let legacyKey = ''
+let draftKey = ''
+let storedDraft = ''
 let savedForm = ''
+let draftCommitted = false
 let leftEditor = false
 let ready = false
 
@@ -175,38 +207,78 @@ function removeBlock(index: number) {
   form.blocks.splice(index, 1)
 }
 
+const metadataSheet = ref<'' | 'chapter' | 'choices' | 'tag'>('')
+const metadataInput = ref('')
+const metadataTitle = computed(() => metadataSheet.value === 'tag' ? '添加标签' : metadataSheet.value === 'choices' ? '选择章节' : '编辑章节')
+const chapterChoices = ref<string[]>([])
+const chaptersLoading = ref(false)
+
+/** uni-app 的失焦事件带有完整文本，用它补齐尚未推送的最后一次输入。 */
+function blurValue(event: Event, fallback = ''): string {
+  const value = (event as CustomEvent<{ value?: unknown }>).detail?.value
+  return typeof value === 'string' ? value : fallback
+}
+
+/** 打开章节编辑，保留当前章节作为输入初值。 */
 function editChapter() {
-  uni.showModal({
-    title: '章节',
-    editable: true,
-    placeholderText: '如：第五章 · 有庆之死',
-    content: form.chapter,
-    success: result => {
-      if (result.confirm) form.chapter = result.content?.trim() || ''
-    }
-  })
+  metadataInput.value = form.chapter
+  metadataSheet.value = 'chapter'
 }
 
-function chooseChapter() {
-  uni.showActionSheet({
-    itemList: ['第五章 · 有庆之死', '第十章', '序言', '第一章', '自定义…'],
-    success: result => {
-      if (result.tapIndex === 4) editChapter()
-      else form.chapter = ['第五章 · 有庆之死', '第十章', '序言', '第一章'][result.tapIndex] || ''
-    }
-  })
+/** 从当前书本已有感悟提取章节，离线可读取已缓存列表。 */
+async function chooseChapter() {
+  metadataSheet.value = 'choices'
+  if (chaptersLoading.value) return
+  chaptersLoading.value = true
+  const show = (rows: BookNode[]) => {
+    if (leftEditor || account !== store.account.value) return
+    const chapters = rows.filter(row => row.nodeType === 'note').map(row => parseContent(row).chapter || '')
+    chapterChoices.value = [...new Set([form.chapter, ...chapters].filter(Boolean))]
+  }
+  try {
+    show(await fetchNodes({ parentId: bookId.value }, show))
+  } catch {
+    show([])
+  } finally {
+    chaptersLoading.value = false
+  }
 }
 
+/** 打开标签输入。 */
 function addTag() {
-  uni.showModal({
-    title: '标签',
-    editable: true,
-    placeholderText: '如：小说、生命',
-    success: result => {
-      const tag = result.content?.trim()
-      if (result.confirm && tag && !form.tags.includes(tag)) form.tags.push(tag)
-    }
-  })
+  metadataInput.value = ''
+  metadataSheet.value = 'tag'
+}
+
+/** 关闭弹层并收起输入法。 */
+function closeMetadataSheet() {
+  metadataSheet.value = ''
+  uni.hideKeyboard()
+}
+
+/** 应用选中的章节。 */
+function selectChapter(chapter: string) {
+  form.chapter = chapter
+  closeMetadataSheet()
+}
+
+/** 确认自定义章节或添加标签。 */
+function applyMetadata() {
+  const value = metadataInput.value.trim()
+  if (metadataSheet.value === 'tag') {
+    const tags = value.split(/[、，,]/).map(tag => tag.trim()).filter(Boolean)
+    if (!tags.length) return
+    form.tags = [...new Set([...form.tags, ...tags])]
+  } else {
+    form.chapter = value
+  }
+  closeMetadataSheet()
+}
+
+/** 输入法的确认事件直接携带最后一次输入。 */
+function confirmMetadataInput(event: { detail: { value: string } }) {
+  metadataInput.value = event.detail.value
+  applyMetadata()
 }
 
 /** 在图库选中后立即保存原文件，退出或重启后仍可上传。 */
@@ -337,7 +409,7 @@ function waveHeights(seed: string) {
 function persistNote(): boolean {
   if (!ready || account !== store.account.value) return false
   const snapshot = JSON.stringify(form)
-  if (snapshot === savedForm) return Boolean(baseNode?.title)
+  if (baseNode && snapshot === savedForm) return true
   const blocks = form.blocks.filter(block =>
     block.type === 'text' || block.type === 'quote' || block.url || block.localKey)
   if (!baseNode?.title && !form.title.trim() && !form.chapter && !form.tags.length
@@ -356,23 +428,43 @@ function persistNote(): boolean {
       blocks, summary: body.slice(0, 80), text: body })
   }
   revision = queueNote(account, node, revision)
+  rememberWrittenBook(account, parentId.value)
   baseNode = node
   savedForm = snapshot
-  if (legacyKey) {
-    uni.removeStorageSync(legacyKey)
-    legacyKey = ''
-  }
   return true
 }
 
+/** 退出只写本机草稿。首次显式保存才创建感悟，草稿按书本或已有感悟隔离。 */
 function saveOnExit(): boolean {
+  if (!ready || draftCommitted || account !== store.account.value) return true
+  const snapshot = JSON.stringify(form)
+  if (snapshot === storedDraft) return true
   try {
-    persistNote()
+    const hasContent = editing.value || Boolean(form.title.trim() || form.chapter || form.tags.length ||
+      form.blocks.some(block => block.text?.trim() || block.url || block.localKey))
+    if (hasContent) {
+      uni.setStorageSync(draftKey, snapshot)
+      rememberWrittenBook(account, parentId.value)
+    } else if (storedDraft) {
+      uni.removeStorageSync(draftKey)
+    }
+    if (legacyKey) {
+      uni.removeStorageSync(legacyKey)
+      legacyKey = ''
+    }
+    storedDraft = snapshot
     return true
   } catch {
     toast('本机保存失败，请检查存储空间后重试')
     return false
   }
+}
+
+/** 返回时先关闭当前弹层，再由下一次返回保存草稿。 */
+function beforeEditorBack() {
+  if (!metadataSheet.value) return saveOnExit()
+  closeMetadataSheet()
+  return false
 }
 
 async function submit() {
@@ -385,8 +477,15 @@ async function submit() {
       toast('请先填写感悟')
       return
     }
+    for (const key of [draftKey, legacyKey]) {
+      if (key) uni.removeStorageSync(key)
+    }
+    draftCommitted = true
     toast('已保存到本机')
-    uni.redirectTo({ url: `${ROUTES.note}?id=${noteId.value}` })
+    uni.redirectTo({
+      url: `${ROUTES.note}?id=${noteId.value}`,
+      fail: () => { draftCommitted = false }
+    })
   } catch {
     toast('本机保存失败，请检查存储空间后重试')
   } finally {
@@ -414,20 +513,27 @@ async function load() {
     bookId.value = parentId.value
     if (!form.blocks.length) form.blocks = [makeBlock('text')]
     savedForm = JSON.stringify(form)
-
-    // 已有版本留下的内容仅在用户重新进入同一感悟或书本时接续。
-    if (!revision) {
+    storedDraft = savedForm
+    const scope = editing.value ? 'note:' + noteId.value : 'book:' + parentId.value
+    draftKey = `${bookStoragePrefix}-editor-draft:${account}:${scope}`
+    const raw = uni.getStorageSync(draftKey)
+    let draft: Partial<typeof form> | undefined
+    if (typeof raw === 'string' && raw) {
+      try { draft = JSON.parse(raw) } catch { /* 损坏的草稿回退到已保存的感悟。 */ }
+    } else if (!revision) {
       const key = `${bookStoragePrefix}-draft:${account}:${editing.value ? noteId.value : 'new:note'}`
-      const old = uni.getStorageSync(key)
-      if (old && typeof old === 'object' && (editing.value || old.parentId === parentId.value)) {
-        if (typeof old.title === 'string') form.title = old.title
-        if (typeof old.chapter === 'string') form.chapter = old.chapter
-        if (Array.isArray(old.tags)) form.tags = old.tags
-        if (Array.isArray(old.blocks) && old.blocks.length) {
-          form.blocks = old.blocks.map(({ localKey, path, ...block }: NoteBlock) => block)
-        }
+      const legacy = uni.getStorageSync(key)
+      if (legacy && typeof legacy === 'object' && (editing.value || legacy.parentId === parentId.value)) {
+        draft = legacy
         legacyKey = key
       }
+    }
+    if (draft) {
+      if (typeof draft.title === 'string') form.title = draft.title
+      if (typeof draft.chapter === 'string') form.chapter = draft.chapter
+      if (Array.isArray(draft.tags)) form.tags = draft.tags
+      if (Array.isArray(draft.blocks)) form.blocks = draft.blocks
+      if (!legacyKey) storedDraft = JSON.stringify(form)
     }
     ready = account === store.account.value
     void fetchNodePath(bookId.value).then(rows => { tree.value = rows }).catch(() => undefined)
@@ -446,7 +552,7 @@ onLoad(options => {
   if (requireLogin()) void load()
 })
 
-onBackPress(() => !saveOnExit())
+onBackPress(() => !beforeEditorBack())
 onHide(saveOnExit)
 onUnload(() => {
   leftEditor = true
@@ -612,4 +718,19 @@ onUnmounted(() => window.removeEventListener('pagehide', saveOnExit))
 .insert-bar .tool { height: 34px; padding: 0 13px; font-size: 12px; }
 
 .editor-hint { display: block; padding: 14px 16px 6px; line-height: 1.75; }
+.route-sheet .editor-top, .route-sheet .editor-body { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+.route-sheet .title-input { height: 46px; padding: 0 13px; font: inherit; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface-2); box-sizing: border-box; }
+.route-sheet .ed-block { border: 1px solid var(--line); padding: 12px; border-radius: 12px; }
+.route-sheet .ed-textarea { box-sizing: border-box; min-height: 80px; padding: 10px; border-radius: 9px; border: 1px solid var(--line-strong); background: var(--surface-2); }
+.mobile-field-label { display: block; font-weight: 600; font-size: 14px; margin: 0 0 6px; }
+
+.metadata-panel { padding-top: 3px; }
+.metadata-panel .metadata-input { min-height: 46px; }
+.metadata-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.metadata-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.metadata-empty { display: block; padding: 8px 0; color: var(--ink-500); font-size: 13px; }
+.metadata-chapters { max-height: 34vh; }
+.metadata-option { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 48px; margin: 0; padding: 8px 10px; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left; background: transparent; color: var(--ink-900); font-size: 15px; }
+.metadata-option text { flex: 1; }
+.metadata-option[aria-pressed='true'] { background: var(--wood-100); color: var(--wood-900); }
 </style>

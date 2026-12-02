@@ -1,5 +1,5 @@
 <template>
-  <AppPage :loading="loading" title="新建" subtitle="分类或书本" back back-label="返回书架">
+  <AppPage sheet :loading="loading" title="新建" subtitle="分类或书本" back back-label="返回书架">
     <scroll-view class="scroll" scroll-y>
       <view class="seg">
         <button class="seg-btn" :class="{ on: pane === 'category' }" @click="pane = 'category'">新建分类</button>
