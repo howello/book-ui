@@ -88,7 +88,7 @@
     // #ifdef APP-PLUS
     "navigationBarTextStyle": "@navigationText",
     "navigationBarBackgroundColor": "@pageBackground",
-    "backgroundColor": "@pageBackground"
+    "backgroundColor": "@pageBackground",
     // #endif
     // #ifndef APP-PLUS
     "navigationBarTextStyle": "black",

@@ -1,7 +1,7 @@
 <template>
   <AppPage :loading="loading && !profile" title="我的">
-    <scroll-view class="scroll" scroll-y>
-      <view class="profile card">
+    <scroll-view class="scroll mine-stack" scroll-y>
+      <view class="profile card mine-card">
         <view class="avatar-lg">
           <image v-if="avatarSrc && !avatarFailed" :key="avatarSrc" class="avatar-image" :src="avatarSrc"
             mode="aspectFill" aria-label="用户头像" @error="avatarFailed = true" />
@@ -11,21 +11,21 @@
           <text class="profile-name">{{ profileName || '读书账号' }}</text>
           <text v-if="profile?.userName && profile.userName !== profileName" class="profile-account">@{{ profile.userName }}</text>
         </view>
-        <button class="btn xs line" @click="logout">退出登录</button>
+        <button class="mobile-quiet" @click="logout">退出登录</button>
       </view>
 
-      <view class="card">
+      <view class="card mine-card">
         <view class="between">
           <text class="row-title">书架概况</text>
           <text class="tiny">{{ stats.categories }} 分类 · {{ stats.books }} 本 · {{ stats.notes }} 感悟</text>
         </view>
       </view>
 
-      <view v-if="weread" class="card">
+      <view v-if="weread" class="card mine-card">
         <view class="between">
           <text class="row-title">微信读书</text>
-          <button class="btn xs line" :disabled="startingWeRead || wereadTask?.state === 'running' || !weread.configured"
-            @click="syncWeRead">{{ startingWeRead || wereadTask?.state === 'running' ? '同步中…' : '同步微信读书' }}</button>
+          <button class="mobile-quiet" :disabled="startingWeRead || wereadTask?.state === 'running' || !weread.configured"
+            @click="syncWeRead">同步</button>
         </view>
         <text class="tiny weread-status" role="status">{{ wereadMessage }}</text>
         <progress v-if="wereadTask?.state === 'running' && wereadTask.total"
@@ -39,7 +39,7 @@
         </text>
       </view>
 
-      <view class="card">
+      <view class="card mine-card">
         <text class="row-title">外观</text>
         <view class="theme-row">
           <button
@@ -55,7 +55,7 @@
         </view>
       </view>
 
-      <view class="card">
+      <view class="card mine-card">
         <text class="row-title">离线数据</text>
         <view class="local-data">
           <text class="tiny">本地数据数量</text>
@@ -86,14 +86,14 @@
             <text class="sync-title">{{ entry.node.title }}</text>
             <text class="tiny">{{ entry.problem }}</text>
           </view>
-          <button v-if="entry.problemCode === 409" class="btn xs line" @click="resolveConflict(entry)">处理</button>
+          <button v-if="entry.problemCode === 409" class="mobile-quiet" @click="resolveConflict(entry)">处理</button>
         </view>
         <view class="cache-actions">
-          <button class="btn xs line" :disabled="clearing" @click="clearCache">{{ clearing ? '正在清理…' : '清理本地缓存' }}</button>
+          <button class="mobile-quiet" :disabled="clearing" @click="clearCache">{{ clearing ? '正在清理…' : '清理本地缓存' }}</button>
         </view>
       </view>
 
-      <view class="card">
+      <view class="card mine-card">
         <view class="link-row" role="button" @click="openAbout">
           <text class="row-title">关于悟</text>
           <AppIcon name="chev" :size="13" />
@@ -350,6 +350,20 @@ onUnload(stopWeReadPolling)
 </script>
 
 <style scoped>
+.scroll.mine-stack { padding: 18px 19px 0; }
+.mine-stack .mine-card { padding: 13px 15px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); box-shadow: none; }
+.mine-stack .mine-card + .mine-card { margin-top: 12px; }
+.mine-stack .profile { gap: 9px; }
+.mine-stack .avatar-lg { width: 38px; height: 38px; flex-basis: 38px; background: #f0dbc7; color: #843e27; font: 18px var(--serif); }
+.mine-stack .row-title, .mine-stack .profile-name { font: 600 15px/1.6 var(--sans); color: var(--ink-900); }
+.mine-stack .tiny { font-size: 13px; color: var(--ink-500); }
+.mine-stack .local-counts { background: #86735712; border: 0; padding: 8px 0; border-radius: 8px; }
+.mine-stack .data-row { display: flex; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--line); }
+.mine-stack .theme-chip { min-height: 44px; padding: 5px 15px; border: 1px solid var(--line); border-radius: 22px; }
+.mine-stack .theme-chip.on { background: #263b3b; color: #fff; }
+.theme-dark .mine-stack .theme-chip.on { background: #edd7b8; color: #333528; }
+.mine-stack .profile .mobile-quiet, .mine-stack .between .mobile-quiet { border: 0; padding: 0 6px; }
+
 .scroll {
   flex: 1;
   min-height: 0;

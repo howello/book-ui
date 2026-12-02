@@ -237,4 +237,13 @@ onBeforeUnmount(cancelSearch)
 .result-title { flex: 1; min-width: 0; font-weight: 600; }
 .result-type { flex-shrink: 0; color: var(--wood-700); font-size: 12px; }
 .result-path { display: block; margin: 4px 0 0 24px; color: var(--ink-500); font-size: 12px; }
+
+.node-search { flex: 1 1 auto; min-height: 0; margin: 0; padding: 18px 19px; box-sizing: border-box; overflow-y: auto; }
+.search-dismiss { display: none; }
+.search-popup { position: relative; inset: auto; }
+.search-field { box-sizing: border-box; min-height: 46px; padding: 0 13px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface-2); box-shadow: none; }
+.search-input { font-size: 16px; }
+.search-dropdown { margin-top: 14px; max-height: none; overflow: visible; border: 0; background: transparent; box-shadow: none; padding: 0; }
+.search-row { min-height: 61px; padding: 11px 4px; border-bottom: 1px solid var(--line); }
+.search-row + .search-row { border-top: 0; }
 </style>

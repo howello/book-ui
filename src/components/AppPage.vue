@@ -1,5 +1,5 @@
 <template>
-  <view class="page book-page" :class="themeClass" :style="{ '--sk-cols': shelfColumns }">
+  <view class="page book-page" :class="[themeClass, { 'route-sheet': sheet }]" :style="{ '--sk-cols': shelfColumns }">
     <view v-if="showNav" class="navbar">
       <button v-if="back" class="back" :aria-label="backLabel" @click="onBack">
         <text class="chev">‹</text>
@@ -8,6 +8,7 @@
       <view v-if="$slots['action-left']" class="nav-action nav-action-left">
         <slot name="action-left" />
       </view>
+      <view v-if="!back && !backText && !$slots['action-left']" class="page-mark" aria-hidden="true">悟</view>
       <view class="title">
         <text class="title-main">{{ title }}</text>
         <text v-if="subtitle" class="sub">{{ subtitle }}</text>
@@ -15,9 +16,6 @@
       <view class="nav-action">
         <slot name="action" />
       </view>
-    </view>
-    <view v-if="$slots.path" class="path">
-      <slot name="path" />
     </view>
     <view class="body">
       <view v-if="loading" class="skeleton" :class="'skeleton-' + skeleton" aria-label="正在加载" role="status">
@@ -98,6 +96,8 @@ const props = withDefaults(defineProps<{
   /** 书架骨架每行卡片数 */
   shelfColumns?: number
   showNav?: boolean
+  /** 以底部表单的形态展示当前路由。 */
+  sheet?: boolean
   beforeBack?: () => boolean
 }>(), {
   title: '', subtitle: '', back: false, backText: '', backLabel: '返回',
@@ -122,7 +122,7 @@ function onBack() {
   display: flex;
   flex-direction: column;
 }
-.book-page > .navbar, .book-page > .path { flex-shrink: 0; }
+.book-page > .navbar { flex-shrink: 0; }
 .book-page > .navbar > .act { width: auto; min-width: 34px; }
 .skeleton { padding: 14px 16px; overflow: hidden; }
 

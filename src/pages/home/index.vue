@@ -1,9 +1,5 @@
 <template>
-  <AppPage :loading="loading" skeleton="shelf" :shelf-columns="perRow" title="我的书架" :show-nav="true">
-    <!-- 排序放左上角 -->
-    <template #action-left>
-      <SortMenu :options="sortLabels" :index="sortIndex" align="left" @change="setSort" />
-    </template>
+  <AppPage :loading="loading" skeleton="shelf" :shelf-columns="perRow" :title="searchOpen ? '搜索书架' : '我的书架'" :show-nav="true" :back="searchOpen" :before-back="closeSearch">
     <template #action>
       <button
         class="act-text icon-btn search-toggle"
@@ -18,54 +14,41 @@
 
     <NodeSearch v-model="searchOpen" />
 
-    <view class="stats-line">
-      <text class="tiny">{{ statsText }}</text>
-    </view>
-
-    <scroll-view class="scroll" scroll-y>
-      <view v-if="error" class="error-tip">{{ error }}</view>
-
-      <view v-else-if="!categories.length && !loading" class="empty">
-        <AppIcon name="folder" :size="34" />
-        <text class="empty-text">还没有分类，先建一个吧</text>
-      </view>
-
-      <view class="shelf">
-        <template v-for="(row, rowIndex) in shelfRows" :key="rowIndex">
-          <view class="shelf-row" :style="{ gridTemplateColumns: 'repeat(' + perRow + ', minmax(0, 1fr))' }">
-            <button
-              v-for="item in row"
-              :key="item.key"
-              class="cat"
-              @click="item.add ? openCreate() : openCategory(item.node!)"
-              @touchstart="item.node && press.onTouchStart($event, () => openMenu(item.node!))"
-              @touchmove="press.onTouchMove"
-              @touchend="press.onTouchEnd"
-              @touchcancel="press.onTouchEnd"
-            >
-              <template v-if="item.add">
-                <view class="add-tile">
-                  <AppIcon name="plus" :size="22" />
-                  <text>新建分类</text>
-                </view>
-              </template>
-              <template v-else>
-                <view class="cat-stack" />
-                <view class="cat-cover" :style="{ background: paletteOf(item.node!).bg }">
-                  <AppImage v-if="coverImage(item.node!)" class="cat-image" :src="coverImage(item.node!)" mode="aspectFill" fill />
-                  <view class="cat-spine" />
-                  <view class="cat-face" :class="{ 'on-image': !!coverImage(item.node!) }">
-                    <text class="cat-name" :style="coverImage(item.node!) ? {} : { color: paletteOf(item.node!).ink }">{{ item.node!.title }}</text>
-                    <text class="cat-count" :style="coverImage(item.node!) ? {} : { color: paletteOf(item.node!).ink }">
-                      {{ countsOf(item.node!).children }} 项 · {{ describe(item.node!) }}
-                    </text>
-                  </view>
-                </view>
-              </template>
-            </button>
+    <scroll-view v-show="!searchOpen" class="scroll" scroll-y>
+      <view class="mobile-content">
+        <view class="shelf-heading">
+          <text class="mobile-muted">{{ statsText }}</text>
+          <button class="shelf-new" aria-label="新建分类或书本" @click="openCreate">＋</button>
+        </view>
+        <view v-if="recentBook" class="shelf-hero">
+          <view class="shelf-copy">
+            <text class="shelf-eyebrow">上次记录</text>
+            <text class="shelf-hero-title">{{ recentBook.title }}</text>
+            <text class="shelf-hero-meta">{{ shelfBookMeta(recentBook, parseContent(recentBook).author) }}</text>
+            <button class="shelf-resume" @click="resumeNote">续写感悟　↗</button>
           </view>
-          <view class="shelf-plank" />
-        </template>
+          <ShelfCover :node="recentBook" />
+        </view>
+        <view v-if="error" class="error-tip">{{ error }}</view>
+        <view class="mobile-section"><text>书架分类</text><SortMenu :options="sortLabels" :index="sortIndex" @change="setSort" /></view>
+        <view v-if="!categories.length && !error" class="empty"><text>还没有分类，先建一个吧</text></view>
+        <view class="mobile-grid">
+          <button v-for="(node, index) in categories" :key="node.id" class="mobile-collection" :style="collectionStyle(index)"
+            @click="openCategory(node)" @contextmenu.prevent="openMenu(node)"
+            @touchstart="press.onTouchStart($event, () => openMenu(node))"
+            @touchmove="press.onTouchMove" @touchend="press.onTouchEnd" @touchcancel="press.onTouchEnd">
+            <AppImage v-if="coverImage(node)" class="mobile-mini" :src="coverImage(node)" mode="aspectFill" />
+            <view v-else class="mobile-mini" />
+            <view><text class="mobile-label">{{ node.title }}</text><text class="mobile-meta">{{ countsOf(node).children }} 项内容</text></view>
+          </button>
+        </view>
+        <view class="mobile-section"><text>架上书本</text></view>
+        <button v-for="book in shelfBooks" :key="book.id" class="mobile-row" @click="openBook(book)">
+          <AppImage v-if="coverImage(book)" class="mobile-mini" :src="coverImage(book)" mode="aspectFill" />
+          <view v-else class="mobile-mini" />
+          <view class="grow"><text class="mobile-label">{{ book.title }}</text><text class="mobile-meta">{{ shelfBookMeta(book, parseContent(book).author) }}</text></view>
+          <text class="mobile-arrow" aria-hidden="true">›</text>
+        </button>
       </view>
     </scroll-view>
 
@@ -90,8 +73,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
-import { onHide, onLoad, onShow } from '@dcloudio/uni-app'
+import { computed, ref } from 'vue'
+import { onBackPress, onHide, onLoad, onShow } from '@dcloudio/uni-app'
 import AppPage from '../../components/AppPage.vue'
 import AppToast from '../../components/AppToast.vue'
 import AppTabbar from '../../components/AppTabbar.vue'
@@ -100,17 +83,17 @@ import AppImage from '../../components/AppImage.vue'
 import AppSheet from '../../components/AppSheet.vue'
 import NodeSearch from '../../components/NodeSearch.vue'
 import SortMenu from '../../components/SortMenu.vue'
-import CoverFinder from '../../components/CoverFinder.vue'
-import { COVERS, COVER_KEYS, contentCover, coverImage, coverPalette, joinCoverRef } from '../../shared/covers'
+import ShelfCover from '../../components/ShelfCover.vue'
+import { collectionStyle, lastWrittenBook, shelfBookMeta } from '../../shared/reading-shelf'
+import { coverImage } from '../../shared/covers'
 import { bookStoragePrefix } from '../../api-env'
 import { ROUTES } from '../../shared/navigation'
-import { fetchShelfStats, readCachedNodes, refreshNodes, removeNode, useBookStore } from '../../shared/store'
+import { fetchNode, fetchShelfStats, readCachedBooks, readCachedNodes, refreshNodes, removeNode, request, useBookStore } from '../../shared/store'
 import type { BookNode } from '../../shared/types'
-import { parseContent, stringifyContent } from '../../shared/types'
-import { saveNode } from '../../shared/use-book'
+import { parseContent } from '../../shared/types'
 import { requireLogin } from '../../shared/use-book'
 import { toast as showToast } from '../../shared/toast'
-import { chunk, usePerRow } from '../../shared/use-per-row'
+import { usePerRow } from '../../shared/use-per-row'
 import { useLongPress } from '../../shared/use-longpress'
 
 const store = useBookStore()
@@ -118,16 +101,68 @@ const tree = ref<BookNode[]>([])
 const loading = ref(true)
 const searchOpen = ref(false)
 const error = ref('')
+
+/** 搜索打开时，返回键先关闭搜索并回到书架。 */
+function closeSearch() {
+  if (!searchOpen.value) return true
+  searchOpen.value = false
+  return false
+}
+
+onBackPress(() => searchOpen.value ? !closeSearch() : false)
 const menuOpen = ref(false)
 const menuNode = ref<BookNode>()
-const createOpen = ref(false)
-const finderOpen = ref(false)
-const saving = ref(false)
-
 const perRow = usePerRow()
 const press = useLongPress()
+const shelfBooks = ref<BookNode[]>([])
+const recentBook = ref<BookNode>()
+let booksOwner = ''
 
-const form = reactive({ title: '', desc: '', color: 'plum' })
+/** 使用现有树接口加载书本索引，正文仍按需加载。 */
+async function refreshBooks(owner: string, active: () => boolean) {
+  if (booksOwner !== owner) {
+    shelfBooks.value = []
+    recentBook.value = undefined
+    booksOwner = owner
+  }
+  const cached = await readCachedBooks(owner).catch(() => [])
+  if (!active()) return
+  const cachedById = new Map(cached.map(book => [book.id, book]))
+  let books = shelfBooks.value.length ? shelfBooks.value : cached
+  try {
+    const rows = await request<BookNode[]>('/book/nodes?tree=true')
+    if (!active()) return
+    books = rows.filter(node => node.nodeType === 'book').map(node => {
+      const previous = cachedById.get(node.id)
+      return previous ? { ...previous, ...node, contentJson: node.contentJson || previous.contentJson } : node
+    })
+  } catch {
+    if (!active()) return
+  }
+  const lastId = lastWrittenBook(owner)
+  const latest = books.find(node => node.id === lastId) || books[0]
+  if (!latest && !lastId) {
+    shelfBooks.value = books
+    recentBook.value = undefined
+    return
+  }
+  const detail = await fetchNode(latest?.id || lastId).catch(() => latest)
+  if (!active()) return
+  recentBook.value = detail?.nodeType === 'book' ? detail : undefined
+  shelfBooks.value = recentBook.value
+    ? [recentBook.value, ...books.filter(node => node.id !== recentBook.value?.id)]
+    : books
+}
+
+/** 进入书本详情。 */
+function openBook(book: BookNode) {
+  uni.navigateTo({ url: `${ROUTES.book}?id=${encodeURIComponent(book.id)}` })
+}
+
+/** 为上次记录的书本继续添加感悟。 */
+function resumeNote() {
+  if (recentBook.value) uni.navigateTo({ url: `${ROUTES.noteEdit}?parentId=${encodeURIComponent(recentBook.value.id)}` })
+}
 
 /** 分类排序方式：时间 / 数量 / 名称。 */
 const sortLabels = ['按时间', '按数量', '按名称']
@@ -175,33 +210,11 @@ const categories = computed(() => {
 
 /** 顶部统计：N 个分类 · M 本书 · 本周记了 K 条。 */
 const stats = ref({ categories: 0, books: 0, notes: 0, weekNotes: 0 })
-const statsText = computed(() => `${stats.value.categories} 个分类 · ${stats.value.books} 本书 · 本周记了 ${stats.value.weekNotes} 条`)
+const statsText = computed(() => `${stats.value.categories} 个分类 · ${stats.value.books} 本书 · ${stats.value.notes} 条感悟`)
 
-/** 书架卡片：分类 + 末尾「新建」虚线卡。 */
-const shelfCards = computed(() => [
-  ...categories.value.map(node => ({ key: node.id, node, add: false })),
-  { key: '__add', node: undefined, add: true }
-])
-
-/** 按每行 2/4 个分组，层板只托住这一行实际卡片。 */
-const shelfRows = computed(() => chunk(shelfCards.value, perRow.value))
-
-/** 分组（分类）下书本计数与感悟计数。 */
+/** 分类直接包含的节点数量。 */
 function countsOf(node: BookNode) {
   return { children: node.childCount || 0 }
-}
-
-/** 分类卡第二行：说明优先，没有说明时显示感悟数。 */
-function describe(node: BookNode) {
-  const desc = parseContent(node).desc
-  if (desc) return desc
-  const counts = countsOf(node)
-  return `${counts.children} 项内容`
-}
-
-function paletteOf(node: BookNode) {
-  const { color } = contentCover(parseContent(node))
-  return coverPalette(color)
 }
 
 function toast(message: string) {
@@ -283,6 +296,7 @@ async function refreshShelf() {
   }
   loading.value = loadedFor !== owner
   error.value = ''
+  void refreshBooks(owner, currentSession)
   try {
     const fresh = await refreshNodes()
     if (currentSession()) {
@@ -317,73 +331,4 @@ onHide(() => { searchOpen.value = false })
 
 <style scoped>
 .search-toggle { z-index: 9; }
-.cat-image { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; }
-.cat-image :deep(img) { width: 100%; height: 100%; object-fit: cover; }
-.scroll {
-  flex: 1;
-  min-height: 0;
-  padding: 0 11px 8px;
-  box-sizing: border-box;
-}
-
-.stats-line {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 15px 6px;
-  background: var(--paper);
-}
-
-.error-tip {
-  margin: 6px 4px 10px;
-  padding: 9px 12px;
-  border-radius: 9px;
-  background: var(--red-100);
-  color: var(--red-700);
-  font-size: 12px;
-}
-
-.navbar .nav-action { gap: 8px; }
-
-.cat { display: block; width: 100%; padding: 0; border: 0; background: none; margin: 0; }
-
-.cat-name {
-  font-family: var(--serif);
-  font-size: 15.5px;
-  font-weight: 600;
-  line-height: 1.35;
-  color: #fff;
-}
-
-.cat-count {
-  margin-top: 3px;
-  font-size: 10.5px;
-  opacity: 0.9;
-  color: #fff;
-}
-
-/* 有封面图时：文字压在图片下部，加深色蒙层保证可读 */
-.cat-face.on-image {
-  justify-content: flex-end;
-  padding: 0;
-  background: linear-gradient(180deg, transparent 42%, rgba(24, 18, 14, 0.42) 68%, rgba(24, 18, 14, 0.78) 100%);
-}
-
-.cat-face.on-image .cat-name,
-.cat-face.on-image .cat-count {
-  position: relative;
-  z-index: 2;
-  padding: 0 12px;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
-}
-
-.cat-face.on-image .cat-name { padding-bottom: 2px; }
-.cat-face.on-image .cat-count { padding-bottom: 12px; opacity: 0.92; }
-
-.find-btn { margin-top: 9px; }
-
-.danger { color: var(--red-700); }
-
-.sheet-btn { width: 100%; }
 </style>

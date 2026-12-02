@@ -1,17 +1,9 @@
 <template>
-  <AppPage :loading="loading" skeleton="detail" :title="remark ? '备注' : '备注'" :subtitle="depthLabel" back>
+  <AppPage :loading="loading" skeleton="detail" title="备注" :subtitle="depthLabel" back>
     <template #action>
       <button class="act" aria-label="更多" @click="moreOpen = true">
         <AppIcon name="more" :size="20" />
       </button>
-    </template>
-    <template #path>
-      <text class="link" @click="openRoot">感悟</text>
-      <template v-for="(row, index) in chain" :key="row.id">
-        <text class="sep">/</text>
-        <text v-if="index < chain.length - 1" class="link" @click="openRemark(row)">第 {{ index + 1 }} 层</text>
-        <text v-else class="cur">第 {{ index + 1 }} 层</text>
-      </template>
     </template>
 
     <scroll-view class="scroll" scroll-y>
@@ -93,9 +85,10 @@
     <view class="composer">
       <input v-model="draft" class="input" placeholder="回复这条备注…" confirm-type="send" @confirm="submit" />
       <button class="send" aria-label="发送" :disabled="posting" @click="submit">
-        <AppIcon name="send" :size="16" />
+        发送
       </button>
     </view>
+    <AppTabbar current="shelf" />
     </template>
 </AppPage>
 </template>
@@ -105,6 +98,7 @@ import { computed, ref } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import AppPage from '../../components/AppPage.vue'
 import AppToast from '../../components/AppToast.vue'
+import AppTabbar from '../../components/AppTabbar.vue'
 import AppIcon from '../../components/AppIcon.vue'
 import SortMenu from '../../components/SortMenu.vue'
 import AppSheet from '../../components/AppSheet.vue'
@@ -182,11 +176,6 @@ function timeOf(node: BookNode) {
 function openRemark(node: BookNode) {
   if (node.id === remarkId.value) return
   uni.navigateTo({ url: `${ROUTES.remark}?id=${node.id}` })
-}
-
-function openRoot() {
-  if (rootNote.value) uni.navigateTo({ url: `${ROUTES.note}?id=${rootNote.value.id}` })
-  else goHome()
 }
 
 function reply(child: BookNode) {
@@ -355,4 +344,8 @@ onShow(() => {
   color: var(--red-700);
   font-size: 12px;
 }
+.scroll .rp-head { padding: 14px; margin: 10px 19px; border-radius: 4px 12px 12px 4px; border-left: 3px solid #bf794e; background: #f1eadc; }
+.theme-dark .scroll .rp-head { background: #37443a; }
+.scroll .child { padding: 12px; margin: 12px 0; border: 1px solid var(--line); border-radius: 12px; }
+.scroll .child::before, .scroll .child::after { display: none; }
 </style>

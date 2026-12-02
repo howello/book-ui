@@ -1,55 +1,38 @@
 <template>
-  <AppPage class="category-page" :loading="loading" skeleton="shelf" :shelf-columns="perRow" :title="category?.title || '分类'" :subtitle="subtitle" :before-back="backToParent" back>
-    <template #action>
-      <SortMenu :options="sortOptions" :index="sortIndex" @change="setSort" />
-    </template>
-    <template #path>
-      <text class="link" @click="goHome">我的书架</text>
-      <template v-for="ancestor in categoryPath.slice(0, -1)" :key="ancestor.id">
-        <text class="sep">/</text>
-        <text class="link" @click="openCategory(ancestor.id)">{{ ancestor.title }}</text>
-      </template>
-      <text class="sep">/</text>
-      <text class="cur">{{ category?.title || '分类' }}</text>
-    </template>
+  <AppPage class="category-page" :loading="loading" skeleton="shelf" :shelf-columns="perRow" :title="category?.title || '分类'" :before-back="backToParent" back>
 
-    <scroll-view class="scroll" scroll-y>
+    <template #action>
+      <SortMenu v-if="category" :options="sortOptions" :index="sortIndex" @change="setSort" />
+      <button v-if="category" class="act icon-btn" aria-label="分类操作" @click="openMenu(category)">
+        <AppIcon name="more" :size="20" />
+      </button>
+    </template>
+    <scroll-view class="scroll mobile-scroll" scroll-y>
       <view v-if="error" class="error-tip">{{ error }}</view>
-      <view v-if="category && !loading" class="shelf-row shelf-grid" :style="{ gridTemplateColumns: 'repeat(' + perRow + ', minmax(0, 1fr))' }">
-        <button
-          v-for="node in shelfCards"
-          :key="node.id"
-          class="book"
-          :aria-label="node.title + ' · ' + summaryOf(node)"
+      <view v-if="category" class="mobile-content">
+        <view v-if="subcategories.length" class="mobile-grid">
+          <button v-for="(node, index) in subcategories" :key="node.id" class="mobile-collection"
+            :style="collectionStyle(index)"
+            @click="openItem(node)"
+            @touchstart="press.onTouchStart($event, () => openMenu(node))"
+            @touchmove="press.onTouchMove" @touchend="press.onTouchEnd" @touchcancel="press.onTouchEnd"
+            @contextmenu.prevent="openMenu(node)">
+            <AppImage v-if="coverImage(node)" class="mobile-mini" :src="coverImage(node)" mode="aspectFill" />
+            <view v-else class="mobile-mini" />
+            <view><text class="mobile-label">{{ node.title }}</text><text class="mobile-meta">{{ node.childCount || 0 }} 项内容</text></view>
+          </button>
+        </view>
+        <button v-for="node in books" :key="node.id" class="mobile-row"
           @click="openItem(node)"
           @touchstart="press.onTouchStart($event, () => openMenu(node))"
-          @touchmove="press.onTouchMove"
-          @touchend="press.onTouchEnd"
-          @touchcancel="press.onTouchEnd"
-          @contextmenu.prevent="openMenu(node)"
-        >
-          <view class="cover-wrap">
-            <BookCover
-              :title="node.title"
-              :author="authorOf(node)"
-              :color="paletteOf(node).color"
-              :art="paletteOf(node).art"
-              :image="coverImage(node)"
-              :ribbon="node.nodeType === 'book' && inProgress(node)"
-            />
-            <view v-if="menuNode?.id === node.id && menuOpen" class="longpress-hint" />
-            <view class="book-overlay">
-              <text class="ol-title">{{ node.title }}</text>
-              <text class="ol-sub">{{ summaryOf(node) }}</text>
-            </view>
-          </view>
+          @touchmove="press.onTouchMove" @touchend="press.onTouchEnd" @touchcancel="press.onTouchEnd"
+          @contextmenu.prevent="openMenu(node)">
+          <AppImage v-if="coverImage(node)" class="mobile-mini" :src="coverImage(node)" mode="aspectFill" />
+          <view v-else class="mobile-mini" />
+          <view class="grow"><text class="mobile-label">{{ node.title }}</text><text class="mobile-meta">{{ summaryOf(node) }}</text></view>
+          <text class="mobile-arrow" aria-hidden="true">›</text>
         </button>
-        <button class="book" aria-label="添加书本或分类" @click="openCreate">
-          <view class="add-tile">
-            <AppIcon name="plus" :size="22" />
-            <text>添加</text>
-          </view>
-        </button>
+        <button class="mobile-cta mobile-wide" @click="openCreate">＋ 添加书本或分类</button>
       </view>
     </scroll-view>
 
@@ -72,6 +55,7 @@
           <text class="tiny">{{ menuSubtitle }}</text>
         </view>
       </view>
+      <button v-if="menuIsCategory" class="btn line sheet-btn" @click="createSubcategory">新建子分类</button>
       <button class="btn line sheet-btn" @click="editItem">
         <AppIcon name="edit" :size="13" />{{ menuIsCategory ? '编辑分类' : '编辑书本信息' }}
       </button>
@@ -90,14 +74,16 @@ import { onBackPress, onLoad, onShow } from '@dcloudio/uni-app'
 import AppPage from '../../components/AppPage.vue'
 import AppToast from '../../components/AppToast.vue'
 import AppTabbar from '../../components/AppTabbar.vue'
+import AppImage from '../../components/AppImage.vue'
+import { collectionStyle } from '../../shared/reading-shelf'
 import AppIcon from '../../components/AppIcon.vue'
 import AppSheet from '../../components/AppSheet.vue'
 import CategoryPicker from '../../components/CategoryPicker.vue'
 import BookCover from '../../components/BookCover.vue'
 import SortMenu from '../../components/SortMenu.vue'
 import { contentCover, coverImage } from '../../shared/covers'
-import { ROUTES, goHome, redirect, routeForEdit, routeForNode } from '../../shared/navigation'
-import { breadcrumbOf, fetchNodePage, removeNode, useBookStore } from '../../shared/store'
+import { ROUTES, redirect, routeForEdit, routeForNode } from '../../shared/navigation'
+import { fetchNodePage, removeNode, useBookStore } from '../../shared/store'
 import type { BookNode } from '../../shared/types'
 import { parseContent } from '../../shared/types'
 import { pageOption, requireLogin, saveNode } from '../../shared/use-book'
@@ -116,14 +102,8 @@ const perRow = usePerRow()
 const press = useLongPress()
 
 const category = computed(() => tree.value.find(node => node.id === categoryId.value))
-const categoryPath = computed(() => breadcrumbOf(tree.value, categoryId.value))
 const children = computed(() => tree.value.filter(node => node.parentId === categoryId.value))
 const subcategories = computed(() => children.value.filter(node => node.nodeType === 'category'))
-const totals = computed(() => ({
-  categories: subcategories.value.length,
-  books: books.value.length,
-  notes: books.value.reduce((count, book) => count + (book.childCount || 0), 0)
-}))
 const sortOptions = ['最近阅读', '感悟数', '书名']
 const sortIndex = ref(0)
 
@@ -144,14 +124,6 @@ function readingTime(node: BookNode) {
   return Number(uni.getStorageSync('book-last-read:' + store.account.value + ':' + node.id)) || 0
 }
 
-/** 顶栏副标题：N 本 · M 条感悟。 */
-const subtitle = computed(() => {
-  const { categories, books, notes } = totals.value
-  return `${categories ? categories + ' 个子分类 · ' : ''}${books} 本 · ${notes} 条感悟`
-})
-
-/** 子分类排在书本前面，共用同一网格。 */
-const shelfCards = computed(() => [...subcategories.value, ...books.value])
 const menuIsCategory = computed(() => menuNode.value?.nodeType === 'category')
 const menuSubtitle = computed(() => menuNode.value ? summaryOf(menuNode.value) : '')
 
@@ -168,12 +140,6 @@ function authorOf(node: BookNode) {
 
 function paletteOf(node: BookNode) {
   return contentCover(parseContent(node))
-}
-
-/** 阅读进度 0–100，介于 0 与 100 之间时显示书签丝带。 */
-function inProgress(node: BookNode) {
-  const progress = parseContent(node).progress
-  return typeof progress === 'number' && progress > 0 && progress < 100
 }
 
 function noteCount(node: BookNode) {
@@ -212,6 +178,13 @@ function openCreate() {
 }
 
 /** 使用卡片类型打开已有的编辑页。 */
+/** 在当前菜单对应的分类下新建子分类。 */
+function createSubcategory() {
+  const node = menuNode.value
+  menuOpen.value = false
+  if (node) uni.navigateTo({ url: `${ROUTES.create}?kind=category&parentId=${encodeURIComponent(node.id)}` })
+}
+
 function editItem() {
   const node = menuNode.value
   menuOpen.value = false
@@ -279,6 +252,8 @@ onShow(() => {
 </script>
 
 <style scoped>
+.scroll.mobile-scroll { padding: 0; }
+.category-page .mobile-content { padding-top: 0; }
 .category-page :deep(.sk-plank) { display: none; }
 .category-page :deep(.sk-shelf-row) { margin-bottom: 18px; }
 .scroll {
@@ -286,48 +261,6 @@ onShow(() => {
   min-height: 0;
   padding: 0 11px 8px;
   box-sizing: border-box;
-}
-
-.book { display: block; width: 100%; padding: 0; border: 0; background: none; margin: 0; text-align: center; }
-.shelf-grid { padding-bottom: 12px; }
-.book-cover :deep(img) { width: 100%; height: 100%; object-fit: cover; }
-.cover-wrap { position: relative; }
-.longpress-hint { position: absolute; inset: 0; border-radius: 4px 7px 7px 4px; box-shadow: 0 0 0 2px var(--wood-500); pointer-events: none; }
-.book-overlay {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 16px 9px 9px;
-  border-radius: 0 0 6px 3px;
-  background: linear-gradient(180deg, transparent 0%, rgba(24, 18, 14, 0.5) 46%, rgba(24, 18, 14, 0.82) 100%);
-  pointer-events: none;
-}
-
-.book-overlay .ol-title {
-  font-family: var(--serif);
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 1.4;
-  color: #fff;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.book-overlay .ol-sub {
-  font-size: 10px;
-  line-height: 1.35;
-  color: rgba(255, 255, 255, 0.88);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .menu-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
