@@ -1,5 +1,6 @@
 <template>
-  <AppPage :loading="loading" skeleton="shelf" :shelf-columns="perRow" :title="searchOpen ? '搜索书架' : '我的书架'" :show-nav="true" :back="searchOpen" :before-back="closeSearch">
+  <!-- 首页不用整页骨架：导航与「上次记录」骨架立即可见，避免首屏被全屏遮罩 -->
+  <AppPage :loading="false" :title="searchOpen ? '搜索书架' : '我的书架'" :show-nav="true" :back="searchOpen" :before-back="closeSearch">
     <template #action>
       <button
         class="act-text icon-btn search-toggle"
@@ -17,7 +18,8 @@
     <scroll-view v-show="!searchOpen" class="scroll" scroll-y>
       <view class="mobile-content">
         <view class="shelf-heading">
-          <text class="mobile-muted">{{ statsText }}</text>
+          <text v-if="statsReady" class="mobile-muted">{{ statsText }}</text>
+          <view v-else class="sk-stats" aria-label="正在加载书架概况" role="status" />
           <button class="shelf-new" aria-label="新建分类或书本" @click="openCreate">＋</button>
         </view>
         <view v-if="recentBook" class="shelf-hero">
@@ -29,9 +31,19 @@
           </view>
           <ShelfCover :node="recentBook" />
         </view>
+        <!-- 快照尚未就绪时占住同样的位置，避免真实卡片出现时页面跳动 -->
+        <view v-else-if="heroLoading && !error" class="shelf-hero hero-skeleton" aria-label="正在加载上次记录" role="status">
+          <view class="shelf-copy sk-hero-copy">
+            <view class="sk-hero-line eyebrow" />
+            <view class="sk-hero-line title" />
+            <view class="sk-hero-line meta" />
+            <view class="sk-hero-pill" />
+          </view>
+          <view class="sk-hero-cover" />
+        </view>
         <view v-if="error" class="error-tip">{{ error }}</view>
         <view class="mobile-section"><text>书架分类</text><SortMenu :options="sortLabels" :index="sortIndex" @change="setSort" /></view>
-        <view v-if="!categories.length && !error" class="empty"><text>还没有分类，先建一个吧</text></view>
+        <view v-if="!categories.length && !error && !loading" class="empty"><text>还没有分类，先建一个吧</text></view>
         <view class="mobile-grid">
           <button v-for="(node, index) in categories" :key="node.id" class="mobile-collection" :style="collectionStyle(index)"
             @click="openCategory(node)" @contextmenu.prevent="openMenu(node)"
@@ -73,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { onBackPress, onHide, onLoad, onShow } from '@dcloudio/uni-app'
 import AppPage from '../../components/AppPage.vue'
 import AppToast from '../../components/AppToast.vue'
@@ -88,13 +100,12 @@ import { collectionStyle, lastWrittenBook, readLastBook, rememberLastBook, shelf
 import { coverImage } from '../../shared/covers'
 import { bookStoragePrefix } from '../../api-env'
 import { ROUTES } from '../../shared/navigation'
-import { fetchShelfStats, readCachedBooks, readCachedNodes, refreshNode, refreshNodes, removeNode, request, useBookStore } from '../../shared/store'
+import { fetchShelfStats, readCachedBooks, readCachedNodes, refreshNode, refreshNodes, removeNode, request, shelfStats, useBookStore } from '../../shared/store'
 import type { BookNode } from '../../shared/types'
 import { parseContent } from '../../shared/types'
 import { pendingNote } from '../../shared/pending-notes'
 import { requireLogin } from '../../shared/use-book'
 import { toast as showToast } from '../../shared/toast'
-import { usePerRow } from '../../shared/use-per-row'
 import { useLongPress } from '../../shared/use-longpress'
 
 const store = useBookStore()
@@ -113,11 +124,31 @@ function closeSearch() {
 onBackPress(() => searchOpen.value ? !closeSearch() : false)
 const menuOpen = ref(false)
 const menuNode = ref<BookNode>()
-const perRow = usePerRow()
 const press = useLongPress()
 const shelfBooks = ref<BookNode[]>([])
 const recentBook = ref<BookNode>()
+/** 上次记录区域是否显示骨架：数据迟迟不到才出现，避免快照秒回显时闪一下。 */
+const heroLoading = ref(false)
+let heroTimer: ReturnType<typeof setTimeout> | undefined
 let booksOwner = ''
+
+/** 书本就绪后收起骨架并取消待触发的骨架计时。 */
+function settleHero() {
+  clearTimeout(heroTimer)
+  heroTimer = undefined
+  heroLoading.value = false
+}
+
+/** 书本尚未就绪时延迟显示骨架，留出本机快照读取的时间。 */
+function queueHeroSkeleton() {
+  if (heroTimer || recentBook.value) return
+  heroTimer = setTimeout(() => {
+    heroTimer = undefined
+    if (!recentBook.value) heroLoading.value = true
+  }, 180)
+}
+
+onUnmounted(() => clearTimeout(heroTimer))
 
 /**
  * 使用现有树接口加载书本索引，正文仍按需加载。
@@ -133,6 +164,8 @@ async function refreshBooks(owner: string, active: () => boolean) {
     recentBook.value = undefined
     booksOwner = owner
   }
+  // 还没有任何可显示的书本时，稍后挂骨架等本机快照或云端结果
+  queueHeroSkeleton()
   const lastId = lastWrittenBook(owner)
   // 本机快照先回显，避免等网络时首页空着
   const [cached, snapshot] = await Promise.all([
@@ -146,10 +179,14 @@ async function refreshBooks(owner: string, active: () => boolean) {
   const snapshotAlive = snapshot?.nodeType === 'book' && pendingNote(owner, snapshot.id)?.operation !== 'delete'
   const snapshotHit = snapshotAlive && (!lastId || snapshot?.id === lastId) ? snapshot : undefined
   if (snapshotHit) cachedById.set(snapshotHit.id, { ...cachedById.get(snapshotHit.id), ...snapshotHit })
-  if (snapshotHit) {
+  // 没有快照时退一步用分层缓存：优先上次记录那本，没有记录就取第一本（与最终选择一致）
+  const fallback = !snapshotHit ? (lastId ? cachedById.get(lastId) : cached[0]) : undefined
+  const earlyHit = snapshotHit || (fallback?.nodeType === 'book' ? fallback : undefined)
+  if (earlyHit) {
     // 与「上次记录」指向同一本书时才先回显，避免编辑旧书把首页带偏
-    recentBook.value = snapshotHit
-    shelfBooks.value = [snapshotHit, ...cached.filter(book => book.id !== snapshotHit.id)]
+    recentBook.value = earlyHit
+    settleHero()
+    shelfBooks.value = [earlyHit, ...cached.filter(book => book.id !== earlyHit.id)]
   } else if (!shelfBooks.value.length && cached.length) {
     shelfBooks.value = cached
   }
@@ -184,6 +221,7 @@ async function refreshBooks(owner: string, active: () => boolean) {
   if (!sourceId) {
     shelfBooks.value = books
     recentBook.value = undefined
+    settleHero()
     return
   }
   // 云端强制刷新完整详情，断网时回退本机快照
@@ -196,6 +234,7 @@ async function refreshBooks(owner: string, active: () => boolean) {
     ? { ...detail, childCount: listed.childCount }
     : detail
   recentBook.value = latest?.nodeType === 'book' ? latest : undefined
+  settleHero()
   shelfBooks.value = recentBook.value
     ? [recentBook.value, ...books.filter(node => node.id !== recentBook.value?.id)]
     : books
@@ -259,6 +298,8 @@ const categories = computed(() => {
 
 /** 顶部统计：N 个分类 · M 本书 · 本周记了 K 条。 */
 const stats = ref({ categories: 0, books: 0, notes: 0, weekNotes: 0 })
+/** 统计是否已取到：没有数据时显示占位，避免一进来就闪「0 个分类」。 */
+const statsReady = ref(false)
 const statsText = computed(() => `${stats.value.categories} 个分类 · ${stats.value.books} 本书 · ${stats.value.notes} 条感悟`)
 
 /** 分类直接包含的节点数量。 */
@@ -330,6 +371,35 @@ function load() {
   return refreshing
 }
 
+/**
+ * 读取书架统计。
+ *
+ * <p>放在刷新流程末尾执行，无论联机还是离线都会走到：
+ * 有缓存统计先回显，联网再取云端；两者都拿不到时按本机节点本地汇总，
+ * 保证顶部文案不会一直停在骨架占位。</p>
+ */
+async function loadStats(current: () => boolean) {
+  try {
+    const value = await fetchShelfStats(cached => {
+      if (!current()) return
+      stats.value = cached
+      statsReady.value = true
+    })
+    if (!current()) return
+    if (value) {
+      stats.value = value
+      statsReady.value = true
+    }
+  } catch {
+    if (!current()) return
+    const local = shelfStats(tree.value)
+    if (local.categories || local.books || local.notes) {
+      stats.value = local
+      statsReady.value = true
+    }
+  }
+}
+
 async function refreshShelf() {
   const token = store.token.value
   const owner = store.account.value
@@ -351,9 +421,6 @@ async function refreshShelf() {
     if (currentSession()) {
       tree.value = fresh
       loadedFor = owner
-      void fetchShelfStats(value => { if (currentSession()) stats.value = value }).then(value => {
-        if (currentSession()) stats.value = value
-      }).catch(() => undefined)
     }
   } catch (failure) {
     if (currentSession() && loadedFor !== owner) {
@@ -366,6 +433,7 @@ async function refreshShelf() {
       requireLogin()
     }
     loading.value = false
+    void loadStats(currentSession)
   }
 }
 
@@ -380,4 +448,60 @@ onHide(() => { searchOpen.value = false })
 
 <style scoped>
 .search-toggle { z-index: 9; }
+
+/*
+ * 统计行占位：外框取真实文案的行高（13px 字号约 21px），
+ * 微光只画在中线 13px 高的一条上，加载完成时文字位置不跳动。
+ */
+.sk-stats {
+  width: 168px;
+  height: 21px;
+  background-image: linear-gradient(90deg, var(--wood-100) 25%, var(--wood-200) 37%, var(--wood-100) 63%);
+  background-size: 400% 13px;
+  background-position: 0 center;
+  background-repeat: no-repeat;
+  animation: sk-stats-shimmer 1.4s ease infinite;
+}
+@keyframes sk-stats-shimmer {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sk-stats { animation: none; }
+}
+
+/*
+ * 上次记录骨架：沿用真实卡片的尺寸与深色底，
+ * 只把文字、按钮、封面替换成同尺寸的微光占位，加载完成后不产生跳动。
+ */
+.hero-skeleton { pointer-events: none; }
+.sk-hero-copy { flex: 1; }
+.sk-hero-line, .sk-hero-pill, .sk-hero-cover {
+  background: linear-gradient(90deg, #33505500 0%, #ffffff2e 50%, #33505500 100%);
+  background-size: 300% 100%;
+  animation: hero-shimmer 1.5s ease-in-out infinite;
+}
+.sk-hero-line { border-radius: 6px; }
+.sk-hero-line.eyebrow { width: 72px; height: 12px; }
+.sk-hero-line.title { width: 68%; height: 28px; margin: 12px 0 8px; }
+.sk-hero-line.meta { width: 46%; height: 12px; margin-bottom: 19px; }
+.sk-hero-pill { width: 118px; height: 44px; border-radius: 22px; }
+.sk-hero-cover {
+  flex: none;
+  width: 87px;
+  height: 128px;
+  margin-left: 10px;
+  border-radius: 2px 5px 5px 2px;
+  transform: rotate(8deg);
+}
+@keyframes hero-shimmer {
+  0% { background-position: 130% 0; }
+  100% { background-position: -30% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sk-hero-line, .sk-hero-pill, .sk-hero-cover { animation: none; }
+}
+@media (max-width: 350px) {
+  .sk-hero-cover { width: 67px; height: 105px; }
+}
 </style>
