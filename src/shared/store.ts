@@ -3,6 +3,7 @@ import { bookStoragePrefix, baseApi } from '../api-env'
 import type { BookNode, NodeType } from './types'
 import { parseContent } from './types'
 import { clearCacheRecords, listCache, readCache, writeCache, writeCacheBatch } from './cache-db'
+import { clearLastBook } from './reading-shelf'
 import { clearScopeMedia, rememberScopeMedia } from './scope-media'
 import { pendingNote, pendingNotes, restorePendingNotes, writePendingNote, type PendingNote } from './pending-notes'
 
@@ -291,6 +292,34 @@ export async function fetchNode(id: string): Promise<BookNode> {
   return remote
 }
 
+/**
+ * 强制从云端刷新节点详情，成功后回写本机缓存。
+ *
+ * <p>与 {@link fetchNode} 不同，本方法不把本机缓存当最终结果，
+ * 供首页「上次记录」等需要展示云端最新数据的入口使用；
+ * 断网或服务端异常时仍回退到本机已有详情。</p>
+ */
+export async function refreshNode(id: string): Promise<BookNode> {
+  const owner = account.value
+  await restorePendingNotes(owner)
+  const local = pendingNote(owner, id)
+  if (local?.operation === 'delete') throw new ApiError('节点不存在或已删除', 404)
+  if (local) return local.node
+  const saved = await cachedNode(owner, id)
+  await beforePull()
+  try {
+    const remote = await request<BookNode>('/book/nodes/' + id)
+    const merged = { ...saved, ...remote }
+    // 详情接口不返回子节点数，用本机已有数据补齐，避免书架摘要回退为 0 条
+    if (remote.childCount == null && saved?.childCount != null) merged.childCount = saved.childCount
+    if (owner === account.value) await persist(nodeKey(owner, id), merged)
+    return merged
+  } catch (error) {
+    if (saved && error instanceof ApiError && (error.status === 0 || error.status >= 500)) return saved
+    throw error
+  }
+}
+
 /** 只补面包屑中的祖先，优先查已经访问过的节点。 */
 export async function fetchNodePath(id: string): Promise<BookNode[]> {
   if (!id) return []
@@ -541,6 +570,7 @@ export async function clearOfflineCache(owner: string) {
     for (const key of uni.getStorageInfoSync().keys) {
       if (key.startsWith(cachePrefix(owner))) uni.removeStorageSync(key)
     }
+    await clearLastBook(owner)
     await clearScopeMedia(owner)
     if (owner === account.value) {
       lastScope = undefined
