@@ -84,13 +84,14 @@ import AppSheet from '../../components/AppSheet.vue'
 import NodeSearch from '../../components/NodeSearch.vue'
 import SortMenu from '../../components/SortMenu.vue'
 import ShelfCover from '../../components/ShelfCover.vue'
-import { collectionStyle, lastWrittenBook, shelfBookMeta } from '../../shared/reading-shelf'
+import { collectionStyle, lastWrittenBook, readLastBook, rememberLastBook, shelfBookMeta } from '../../shared/reading-shelf'
 import { coverImage } from '../../shared/covers'
 import { bookStoragePrefix } from '../../api-env'
 import { ROUTES } from '../../shared/navigation'
-import { fetchNode, fetchShelfStats, readCachedBooks, readCachedNodes, refreshNodes, removeNode, request, useBookStore } from '../../shared/store'
+import { fetchShelfStats, readCachedBooks, readCachedNodes, refreshNode, refreshNodes, removeNode, request, useBookStore } from '../../shared/store'
 import type { BookNode } from '../../shared/types'
 import { parseContent } from '../../shared/types'
+import { pendingNote } from '../../shared/pending-notes'
 import { requireLogin } from '../../shared/use-book'
 import { toast as showToast } from '../../shared/toast'
 import { usePerRow } from '../../shared/use-per-row'
@@ -118,40 +119,88 @@ const shelfBooks = ref<BookNode[]>([])
 const recentBook = ref<BookNode>()
 let booksOwner = ''
 
-/** 使用现有树接口加载书本索引，正文仍按需加载。 */
+/**
+ * 使用现有树接口加载书本索引，正文仍按需加载。
+ *
+ * <p>顺序是「本机快照秒回显 → 云端详情覆盖 → 回写本机」：
+ * 先用 SQLite/IndexedDB 里的书本列表与上次记录快照填充界面，
+ * 再请求云端刷新书架和上次记录的完整详情，最后把最新数据写回本地，
+ * 这样冷启动或断网时首页有内容，联网后又能看到云端的最新修改。</p>
+ */
 async function refreshBooks(owner: string, active: () => boolean) {
   if (booksOwner !== owner) {
     shelfBooks.value = []
     recentBook.value = undefined
     booksOwner = owner
   }
-  const cached = await readCachedBooks(owner).catch(() => [])
+  const lastId = lastWrittenBook(owner)
+  // 本机快照先回显，避免等网络时首页空着
+  const [cached, snapshot] = await Promise.all([
+    readCachedBooks(owner).catch(() => []),
+    readLastBook(owner)
+  ])
   if (!active()) return
   const cachedById = new Map(cached.map(book => [book.id, book]))
+  // 快照可能比分层缓存更新，优先用它补齐列表里的同一本书；
+  // 本机已删除（待同步）的书本不再回显
+  const snapshotAlive = snapshot?.nodeType === 'book' && pendingNote(owner, snapshot.id)?.operation !== 'delete'
+  const snapshotHit = snapshotAlive && (!lastId || snapshot?.id === lastId) ? snapshot : undefined
+  if (snapshotHit) cachedById.set(snapshotHit.id, { ...cachedById.get(snapshotHit.id), ...snapshotHit })
+  if (snapshotHit) {
+    // 与「上次记录」指向同一本书时才先回显，避免编辑旧书把首页带偏
+    recentBook.value = snapshotHit
+    shelfBooks.value = [snapshotHit, ...cached.filter(book => book.id !== snapshotHit.id)]
+  } else if (!shelfBooks.value.length && cached.length) {
+    shelfBooks.value = cached
+  }
   let books = shelfBooks.value.length ? shelfBooks.value : cached
+  let sourceId = ''
   try {
     const rows = await request<BookNode[]>('/book/nodes?tree=true')
     if (!active()) return
+    // 树接口返回全量节点但不带子节点数，这里统计每本书下的感悟条数
+    const noteCounts = new Map<string, number>()
+    for (const row of rows) {
+      if (row.nodeType === 'note' && row.parentId) {
+        noteCounts.set(row.parentId, (noteCounts.get(row.parentId) || 0) + 1)
+      }
+    }
     books = rows.filter(node => node.nodeType === 'book').map(node => {
       const previous = cachedById.get(node.id)
-      return previous ? { ...previous, ...node, contentJson: node.contentJson || previous.contentJson } : node
+      const count = noteCounts.get(node.id)
+      return previous ? {
+        ...previous,
+        ...node,
+        contentJson: node.contentJson || previous.contentJson,
+        childCount: count ?? node.childCount ?? previous.childCount
+      } : { ...node, childCount: count ?? node.childCount }
     })
+    const preferredId = lastId || snapshotHit?.id || ''
+    sourceId = books.find(node => node.id === preferredId)?.id || books[0]?.id || ''
   } catch {
     if (!active()) return
+    sourceId = recentBook.value?.id || books.find(node => node.id === lastId)?.id || books[0]?.id || ''
   }
-  const lastId = lastWrittenBook(owner)
-  const latest = books.find(node => node.id === lastId) || books[0]
-  if (!latest && !lastId) {
+  if (!sourceId) {
     shelfBooks.value = books
     recentBook.value = undefined
     return
   }
-  const detail = await fetchNode(latest?.id || lastId).catch(() => latest)
+  // 云端强制刷新完整详情，断网时回退本机快照
+  const detail = await refreshNode(sourceId).catch(() => recentBook.value?.id === sourceId
+    ? recentBook.value : books.find(node => node.id === sourceId))
   if (!active()) return
-  recentBook.value = detail?.nodeType === 'book' ? detail : undefined
+  // 详情接口不带子节点数，用列表里统计好的感悟条数补齐
+  const listed = books.find(node => node.id === sourceId)
+  const latest = detail?.nodeType === 'book' && detail.childCount == null && listed?.childCount != null
+    ? { ...detail, childCount: listed.childCount }
+    : detail
+  recentBook.value = latest?.nodeType === 'book' ? latest : undefined
   shelfBooks.value = recentBook.value
     ? [recentBook.value, ...books.filter(node => node.id !== recentBook.value?.id)]
     : books
+  // 最新详情写回本地快照，下次冷启动直接可用
+  void rememberLastBook(owner, recentBook.value)
 }
 
 /** 进入书本详情。 */

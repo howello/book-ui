@@ -146,7 +146,7 @@ import { blocksOf, parseContent, stringifyContent } from '../../shared/types'
 import { newId, pageOption, requireLogin } from '../../shared/use-book'
 import { formatDuration, keepNoteMedia, newLocalKey, saveLocalBlob, useNoteMedia } from '../../shared/media'
 import { toast } from '../../shared/toast'
-import { rememberWrittenBook } from '../../shared/reading-shelf'
+import { rememberLastBook, rememberWrittenBook } from '../../shared/reading-shelf'
 import { queueNote } from '../../shared/note-sync'
 import { pendingNote } from '../../shared/pending-notes'
 
@@ -536,7 +536,11 @@ async function load() {
       if (!legacyKey) storedDraft = JSON.stringify(form)
     }
     ready = account === store.account.value
-    void fetchNodePath(bookId.value).then(rows => { tree.value = rows }).catch(() => undefined)
+    void fetchNodePath(bookId.value).then(rows => {
+      tree.value = rows
+      // 书本详情顺带写入本机快照，书架「上次记录」离线也能显示
+      if (account === store.account.value) void rememberLastBook(account, rows[rows.length - 1])
+    }).catch(() => undefined)
   } catch (failure) {
     toast(failure instanceof Error ? failure.message : '加载失败')
   } finally {
