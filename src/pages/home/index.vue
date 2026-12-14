@@ -100,10 +100,10 @@ import { collectionStyle, lastWrittenBook, readLastBook, rememberLastBook, shelf
 import { coverImage } from '../../shared/covers'
 import { bookStoragePrefix } from '../../api-env'
 import { ROUTES } from '../../shared/navigation'
-import { fetchShelfStats, readCachedBooks, readCachedNodes, refreshNode, refreshNodes, removeNode, request, shelfStats, useBookStore } from '../../shared/store'
+import { applyPendingNodes, fetchShelfStats, readCachedBooks, readCachedNodes, refreshNode, refreshNodes, removeNode, request, shelfStats, useBookStore } from '../../shared/store'
 import type { BookNode } from '../../shared/types'
 import { parseContent } from '../../shared/types'
-import { pendingNote } from '../../shared/pending-notes'
+import { pendingNotes } from '../../shared/pending-notes'
 import { requireLogin } from '../../shared/use-book'
 import { toast as showToast } from '../../shared/toast'
 import { useLongPress } from '../../shared/use-longpress'
@@ -131,6 +131,7 @@ const recentBook = ref<BookNode>()
 const heroLoading = ref(false)
 let heroTimer: ReturnType<typeof setTimeout> | undefined
 let booksOwner = ''
+let shelfVersion = 0
 
 /** 书本就绪后收起骨架并取消待触发的骨架计时。 */
 function settleHero() {
@@ -148,7 +149,10 @@ function queueHeroSkeleton() {
   }, 180)
 }
 
-onUnmounted(() => clearTimeout(heroTimer))
+onUnmounted(() => {
+  shelfVersion++
+  clearTimeout(heroTimer)
+})
 
 /**
  * 使用现有树接口加载书本索引，正文仍按需加载。
@@ -168,33 +172,26 @@ async function refreshBooks(owner: string, active: () => boolean) {
   queueHeroSkeleton()
   const lastId = lastWrittenBook(owner)
   // 本机快照先回显，避免等网络时首页空着
-  const [cached, snapshot] = await Promise.all([
-    readCachedBooks(owner).catch(() => []),
-    readLastBook(owner)
-  ])
+  const snapshot = await readLastBook(owner)
+  const cached = await readCachedBooks(owner, snapshot).catch(() => [])
   if (!active()) return
   const cachedById = new Map(cached.map(book => [book.id, book]))
-  // 快照可能比分层缓存更新，优先用它补齐列表里的同一本书；
-  // 本机已删除（待同步）的书本不再回显
-  const snapshotAlive = snapshot?.nodeType === 'book' && pendingNote(owner, snapshot.id)?.operation !== 'delete'
-  const snapshotHit = snapshotAlive && (!lastId || snapshot?.id === lastId) ? snapshot : undefined
-  if (snapshotHit) cachedById.set(snapshotHit.id, { ...cachedById.get(snapshotHit.id), ...snapshotHit })
-  // 没有快照时退一步用分层缓存：优先上次记录那本，没有记录就取第一本（与最终选择一致）
-  const fallback = !snapshotHit ? (lastId ? cachedById.get(lastId) : cached[0]) : undefined
-  const earlyHit = snapshotHit || (fallback?.nodeType === 'book' ? fallback : undefined)
+  const preferredId = lastId || snapshot?.id || ''
+  const earlyHit = cachedById.get(preferredId) || cached[0]
   if (earlyHit) {
-    // 与「上次记录」指向同一本书时才先回显，避免编辑旧书把首页带偏
     recentBook.value = earlyHit
     settleHero()
     shelfBooks.value = [earlyHit, ...cached.filter(book => book.id !== earlyHit.id)]
-  } else if (!shelfBooks.value.length && cached.length) {
-    shelfBooks.value = cached
+  } else {
+    recentBook.value = undefined
+    shelfBooks.value = []
   }
-  let books = shelfBooks.value.length ? shelfBooks.value : cached
+  let books = shelfBooks.value
   let sourceId = ''
   try {
-    const rows = await request<BookNode[]>('/book/nodes?tree=true')
+    const remote = await request<BookNode[]>('/book/nodes?tree=true')
     if (!active()) return
+    const rows = [...applyPendingNodes(new Map(remote.map(node => [node.id, node])), pendingNotes(owner)).values()]
     // 树接口返回全量节点但不带子节点数，这里统计每本书下的感悟条数
     const noteCounts = new Map<string, number>()
     for (const row of rows) {
@@ -204,19 +201,18 @@ async function refreshBooks(owner: string, active: () => boolean) {
     }
     books = rows.filter(node => node.nodeType === 'book').map(node => {
       const previous = cachedById.get(node.id)
-      const count = noteCounts.get(node.id)
+      const count = noteCounts.get(node.id) ?? 0
       return previous ? {
         ...previous,
         ...node,
         contentJson: node.contentJson || previous.contentJson,
-        childCount: count ?? node.childCount ?? previous.childCount
-      } : { ...node, childCount: count ?? node.childCount }
+        childCount: count
+      } : { ...node, childCount: count }
     })
-    const preferredId = lastId || snapshotHit?.id || ''
     sourceId = books.find(node => node.id === preferredId)?.id || books[0]?.id || ''
   } catch {
     if (!active()) return
-    sourceId = recentBook.value?.id || books.find(node => node.id === lastId)?.id || books[0]?.id || ''
+    sourceId = earlyHit?.id || ''
   }
   if (!sourceId) {
     shelfBooks.value = books
@@ -230,7 +226,7 @@ async function refreshBooks(owner: string, active: () => boolean) {
   if (!active()) return
   // 详情接口不带子节点数，用列表里统计好的感悟条数补齐
   const listed = books.find(node => node.id === sourceId)
-  const latest = detail?.nodeType === 'book' && detail.childCount == null && listed?.childCount != null
+  const latest = detail?.nodeType === 'book' && listed?.childCount != null
     ? { ...detail, childCount: listed.childCount }
     : detail
   recentBook.value = latest?.nodeType === 'book' ? latest : undefined
@@ -404,7 +400,8 @@ async function refreshShelf() {
   const token = store.token.value
   const owner = store.account.value
   if (!token) return
-  const currentSession = () => token === store.token.value && owner === store.account.value
+  const version = ++shelfVersion
+  const currentSession = () => version === shelfVersion && token === store.token.value && owner === store.account.value
   const cached = await readCachedNodes()
   if (!currentSession()) return
   if (cached !== undefined) {
