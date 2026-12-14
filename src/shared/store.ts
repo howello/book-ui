@@ -3,7 +3,7 @@ import { bookStoragePrefix, baseApi } from '../api-env'
 import type { BookNode, NodeType } from './types'
 import { parseContent } from './types'
 import { clearCacheRecords, listCache, readCache, writeCache, writeCacheBatch } from './cache-db'
-import { clearLastBook } from './reading-shelf'
+import { clearLastBook, readLastBook } from './reading-shelf'
 import { clearScopeMedia, rememberScopeMedia } from './scope-media'
 import { pendingNote, pendingNotes, restorePendingNotes, writePendingNote, type PendingNote } from './pending-notes'
 
@@ -395,6 +395,8 @@ export async function cacheSyncedNote(owner: string, node: BookNode) {
 export async function cacheSyncedDeletion(owner: string, ids: string[]) {
   if (owner !== account.value || clearingOwners.has(owner)) return
   const deleted = new Set(ids)
+  const snapshot = await readLastBook(owner)
+  if (snapshot && deleted.has(snapshot.id)) await clearLastBook(owner)
   for (const id of ids) {
     await persist(nodeKey(owner, id), undefined)
     await persist(scopeKey(owner, id), undefined)
@@ -433,9 +435,13 @@ export async function readOfflineNodes(owner: string): Promise<OfflineNode[]> {
   return [...rows.values()].map(({ id, parentId, nodeType }) => ({ id, parentId, nodeType }))
 }
 
-/** 读取本机已有书目，用于首页离线回显及补齐列表摘要。 */
-export async function readCachedBooks(owner: string): Promise<BookNode[]> {
-  return [...(await readOfflineNodeMap(owner)).values()].filter(node => node.nodeType === 'book')
+/** 先补齐上次记录快照，再应用离线修改，确保待删除分类下的书也不会回显。 */
+export async function readCachedBooks(owner: string, snapshot?: BookNode): Promise<BookNode[]> {
+  const nodes = await readOfflineNodeMap(owner)
+  if (snapshot?.nodeType === 'book') {
+    nodes.set(snapshot.id, { ...nodes.get(snapshot.id), ...snapshot })
+  }
+  return [...applyPendingNodes(nodes, pendingNotes(owner)).values()].filter(node => node.nodeType === 'book')
 }
 
 /** 汇总当前账号的本地节点，供离线统计和名称搜索读取。 */
@@ -475,11 +481,9 @@ export async function searchNodes(keyword: string, isCurrent = () => true): Prom
 
   const local = await readOfflineNodeMap(owner)
   if (owner !== account.value || !isCurrent()) return []
-  const pending = new Map(pendingNotes(owner).map(entry => [entry.node.id, entry]))
-  for (const [id, entry] of pending) {
-    if (entry.operation === 'delete') local.delete(id)
-    else if (local.has(id) || entry.node.version) local.set(id, entry.node)
-  }
+  const pending = pendingNotes(owner)
+  const deleted = new Set<string>()
+  applyPendingNodes(local, pending, deleted)
 
   function matchRank(node: BookNode) {
     const title = node.title.toLowerCase()
@@ -496,7 +500,8 @@ export async function searchNodes(keyword: string, isCurrent = () => true): Prom
 
   if (!matches.length) {
     const remote = await request<NodeSearchResult[]>('/book/nodes/search?q=' + encodeURIComponent(keyword.trim()))
-    return remote.filter(node => !pending.has(node.id))
+    const changed = new Set(pending.map(entry => entry.node.id))
+    return remote.filter(node => !deleted.has(node.id) && !changed.has(node.id))
   }
 
   const ancestorRequests = new Map<string, Promise<string[] | null>>()
@@ -508,7 +513,7 @@ export async function searchNodes(keyword: string, isCurrent = () => true): Prom
       seen.add(id)
       const parent: BookNode | undefined = local.get(id)
       if (!parent) {
-        if (pending.get(id)?.operation === 'delete' || !isCurrent() || owner !== account.value) return null
+        if (deleted.has(id) || !isCurrent() || owner !== account.value) return null
         let requestPath = ancestorRequests.get(id)
         if (!requestPath) {
           requestPath = fetchNodePath(id).then(
@@ -534,10 +539,12 @@ export async function searchNodes(keyword: string, isCurrent = () => true): Prom
   })))
 }
 
-/** 本机新增和修改计入数量，待删除的节点及其下级从统计中扣除。 */
-export function countOfflineNodes(rows: OfflineNode[], pending: PendingNote[]) {
-  const nodes = new Map(rows.map(node => [node.id, node]))
-  const deleted = new Set<string>()
+/** 将本机新增、移动和删除应用到本次读取的节点集合，级联剔除已删除的下级。 */
+export function applyPendingNodes<T extends OfflineNode>(
+  nodes: Map<string, T | BookNode>,
+  pending: PendingNote[],
+  deleted = new Set<string>()
+) {
   for (const entry of pending) {
     if (entry.operation === 'delete') deleted.add(entry.node.id)
     else nodes.set(entry.node.id, entry.node)
@@ -555,6 +562,12 @@ export function countOfflineNodes(rows: OfflineNode[], pending: PendingNote[]) {
       for (const child of children.get(id) || []) deleted.add(child)
     }
   }
+  return nodes
+}
+
+/** 本机新增和修改计入数量，待删除的节点及其下级从统计中扣除。 */
+export function countOfflineNodes(rows: OfflineNode[], pending: PendingNote[]) {
+  const nodes = applyPendingNodes(new Map(rows.map(node => [node.id, node])), pending)
   const counts: Record<NodeType, number> = { category: 0, book: 0, note: 0, remark: 0 }
   for (const node of nodes.values()) counts[node.nodeType]++
   return counts

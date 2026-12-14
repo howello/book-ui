@@ -193,9 +193,14 @@ async function sendNote(owner: string, token: string, entry: PendingNote) {
   try {
     saved = await submitNode(entry.node, payload)
   } catch (failure) {
-    if (!(failure instanceof ApiError) || failure.status !== 409 || !active()) throw failure
+    // 新建请求由服务端按创建人和写入内容判重；只有更新重试需要核对云端快照。
+    if (!(failure instanceof ApiError) || failure.status !== 409 || !entry.node.version || !active()) throw failure
     const remote = await request<BookNode>('/book/nodes/' + id)
-    if (remote.title !== entry.node.title || (remote.parentId || null) !== (entry.node.parentId || null)
+    if (remote.nodeType !== entry.node.nodeType || remote.title !== entry.node.title.trim()
+        || (remote.parentId || null) !== (entry.node.parentId || null)
+        || (remote.sortOrder ?? 0) !== (entry.node.sortOrder ?? 0)
+        || (remote.coverKind ?? null) !== (entry.node.coverKind ?? null)
+        || (remote.coverRef ?? null) !== (entry.node.coverRef ?? null)
         || !sameJson(parseContent(remote), JSON.parse(payload || '{}'))) throw failure
     saved = remote
   }
